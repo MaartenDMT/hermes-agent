@@ -180,6 +180,33 @@ def describe_suppression(results: Iterable[Optional[DispatchResult]]) -> str:
     return ", ".join(parts)
 
 
+def active_pr_only_held(results: Iterable[Optional[DispatchResult]]) -> list[str]:
+    """Return sorted held task IDs when ``active_pr`` is the sole hold reason.
+
+    Returns ``[]`` when no tasks are guarded or when any other hold/failure
+    (``recent_success``, ``rate_limited``, ``skipped_locked``,
+    ``memory_pressure``, ``skipped_unassigned``, ``skipped_per_profile_capped``)
+    is present, so genuinely stuck queues keep emitting stuck warnings.
+    """
+    held: set[str] = set()
+    for res in results:
+        if res is None:
+            continue
+        if (
+            res.rate_limited
+            or res.skipped_locked
+            or res.memory_pressure
+            or res.skipped_unassigned
+            or res.skipped_per_profile_capped
+        ):
+            return []
+        for task_id, reason in res.respawn_guarded:
+            if reason != "active_pr":
+                return []
+            held.add(task_id)
+    return sorted(held)
+
+
 # Bounded registry of recently-reaped worker exits, filled by the reap loop in
 # ``dispatch_once`` and read by ``detect_crashed_workers`` to classify a dead-pid
 # task. Entry: ``pid -> (raw_wait_status, reaped_at_epoch)``; raw status kept so
@@ -1650,7 +1677,7 @@ def check_respawn_guard(
         # Strictly after: a same-second tie stays guarded (fail closed).
         if any(_is_handoff_event(e["kind"], e["payload"]) for _, e in _rows_since(
                 conn, "task_events", task_id, max(pr_times),
-                "AND kind IN ('assigned', 'changes_requested', 'review_reopened')", cols=", kind, payload", strict=True)):
+                "AND kind IN ('assigned', 'changes_requested', 'review_reopened', 'unblocked')", cols=", kind, payload", strict=True)):
             return None
         return "active_pr"
 
